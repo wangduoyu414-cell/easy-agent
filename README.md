@@ -5,6 +5,10 @@
 <h1>奇米智能助手 · Easy Agent</h1>
 
 <p>
+  <strong>简体中文</strong> | <a href="README.en.md">English</a>
+</p>
+
+<p>
   <strong>一键下载、验签并安装 6 款常用 AI 与效率桌面客户端（Windows &amp; macOS）</strong><br />
   <sub>自动识别本机版本 · 直连官方渠道 · 校验签名与芯片架构 · 告别仿冒网站与装错安装包</sub>
 </p>
@@ -140,6 +144,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 - [维护手册](docs/maintenance.md) — 信任根、官方来源、回退服务与发布维护规则
 - [GitHub 首页设计记录](docs/github-homepage-design.md) — 主页信息架构的调研与取舍
 - [品牌资源说明](assets/branding/README.md) — 应用图标与多端资源规范
+- [安全政策](SECURITY.md) — 漏洞私有报告通道与核心安全边界说明
 - [参与贡献](CONTRIBUTING.md) — 本地检查要求、文档规范与安全变更流程
 
 ## 许可
