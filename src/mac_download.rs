@@ -2,6 +2,7 @@
 use crate::core::*;
 use serde::Deserialize;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use url::Url;
 
@@ -93,7 +94,11 @@ pub(crate) fn clash_candidate(
     })
 }
 fn hermes_asset(body: &str) -> Result<Asset, String> {
-    let re=regex::Regex::new(r#"href=["'](https://hermes-assets\.nousresearch\.com/Hermes-Setup\.dmg(?:\?build=[0-9A-Za-z._-]{1,80})?)["']"#).expect("static Hermes link pattern");
+    static HERMES_LINK_REGEX: OnceLock<regex::Regex> = OnceLock::new();
+    let re = HERMES_LINK_REGEX.get_or_init(|| {
+        regex::Regex::new(r#"href=["'](https://hermes-assets\.nousresearch\.com/Hermes-Setup\.dmg(?:\?build=[0-9A-Za-z._-]{1,80})?)["']"#)
+            .expect("static Hermes link pattern")
+    });
     let link = re.captures(body).ok_or("官网未提供 Apple Silicon 安装器")?;
     Ok(Asset {
         url: Url::parse(&link[1]).map_err(|e| e.to_string())?,

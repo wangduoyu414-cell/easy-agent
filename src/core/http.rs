@@ -1,8 +1,9 @@
 use std::io::{ErrorKind, Read};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
-use reqwest::blocking::Client;
+use reqwest::blocking::{Client, RequestBuilder, Response};
 use reqwest::header::{HeaderMap, LOCATION, RANGE};
 use thiserror::Error;
 use url::Url;
@@ -41,12 +42,18 @@ pub enum HttpError {
 }
 
 pub fn safe_http_client() -> Result<Client, reqwest::Error> {
-    Client::builder()
+    static SHARED_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
+    if let Some(client) = SHARED_HTTP_CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .user_agent(concat!("easy-agent/", env!("CARGO_PKG_VERSION")))
-        .build()
+        .build()?;
+    let _ = SHARED_HTTP_CLIENT.set(client.clone());
+    Ok(client)
 }
 
 pub fn safe_artifact_client() -> Result<Client, reqwest::Error> {
@@ -92,15 +99,19 @@ pub fn fetch_allowed_head(
     retry_metadata_operation(|| fetch_allowed_head_once(client, start, rules))
 }
 
-fn fetch_allowed_head_once(
-    client: &Client,
+fn send_following_allowed_redirects(
     start: &Url,
     rules: &[UrlRule],
-) -> Result<(Url, HeaderMap), HttpError> {
+    check_claude_region: bool,
+    mut build_request: impl FnMut(&Url) -> RequestBuilder,
+) -> Result<(Url, Response), HttpError> {
     let mut current = start.clone();
     for redirect_count in 0..=MAX_REDIRECTS {
+        if check_claude_region && is_exact_claude_region_restriction(&current) {
+            return Err(HttpError::RegionRestricted);
+        }
         ensure_allowed_url_against_rules(&current, rules)?;
-        let response = client.head(current.clone()).send()?;
+        let response = build_request(&current).send()?;
         if response.status().is_redirection() {
             if redirect_count == MAX_REDIRECTS {
                 return Err(HttpError::RedirectLimit);
@@ -117,9 +128,19 @@ fn fetch_allowed_head_once(
             return Err(HttpError::HttpStatus(response.status()));
         }
         ensure_allowed_url_against_rules(response.url(), rules)?;
-        return Ok((response.url().clone(), response.headers().clone()));
+        return Ok((current, response));
     }
     Err(HttpError::RedirectLimit)
+}
+
+fn fetch_allowed_head_once(
+    client: &Client,
+    start: &Url,
+    rules: &[UrlRule],
+) -> Result<(Url, HeaderMap), HttpError> {
+    let (_, response) =
+        send_following_allowed_redirects(start, rules, false, |url| client.head(url.clone()))?;
+    Ok((response.url().clone(), response.headers().clone()))
 }
 
 fn fetch_allowed_bytes_once(
@@ -127,36 +148,16 @@ fn fetch_allowed_bytes_once(
     start: &Url,
     rules: &[UrlRule],
 ) -> Result<(Url, Vec<u8>), HttpError> {
-    let mut current = start.clone();
-    for redirect_count in 0..=MAX_REDIRECTS {
-        ensure_allowed_url_against_rules(&current, rules)?;
-        let response = client.get(current.clone()).send()?;
-        if response.status().is_redirection() {
-            if redirect_count == MAX_REDIRECTS {
-                return Err(HttpError::RedirectLimit);
-            }
-            let location = response
-                .headers()
-                .get(LOCATION)
-                .and_then(|value| value.to_str().ok())
-                .ok_or(HttpError::MissingRedirectLocation)?;
-            current = current.join(location)?;
-            continue;
-        }
-        if !response.status().is_success() {
-            return Err(HttpError::HttpStatus(response.status()));
-        }
-        ensure_allowed_url_against_rules(response.url(), rules)?;
-        let mut bytes = Vec::new();
-        response
-            .take(MAX_METADATA_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_METADATA_BYTES {
-            return Err(HttpError::MetadataTooLarge);
-        }
-        return Ok((current, bytes));
+    let (current, response) =
+        send_following_allowed_redirects(start, rules, false, |url| client.get(url.clone()))?;
+    let mut bytes = Vec::new();
+    response
+        .take(MAX_METADATA_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_METADATA_BYTES {
+        return Err(HttpError::MetadataTooLarge);
     }
-    Err(HttpError::RedirectLimit)
+    Ok((current, bytes))
 }
 
 pub fn resolve_official_url(
@@ -172,35 +173,11 @@ fn resolve_official_url_once(
     start: &Url,
     trust: &TrustEntry,
 ) -> Result<Url, HttpError> {
-    let mut current = start.clone();
-    for redirect_count in 0..=MAX_REDIRECTS {
-        if is_exact_claude_region_restriction(&current) {
-            return Err(HttpError::RegionRestricted);
-        }
-        ensure_allowed_url(&current, trust)?;
-        let response = client
-            .get(current.clone())
-            .header(RANGE, "bytes=0-0")
-            .send()?;
-        if response.status().is_redirection() {
-            if redirect_count == MAX_REDIRECTS {
-                return Err(HttpError::RedirectLimit);
-            }
-            let location = response
-                .headers()
-                .get(LOCATION)
-                .and_then(|value| value.to_str().ok())
-                .ok_or(HttpError::MissingRedirectLocation)?;
-            current = current.join(location)?;
-            continue;
-        }
-        if !response.status().is_success() {
-            return Err(HttpError::HttpStatus(response.status()));
-        }
-        ensure_allowed_url(response.url(), trust)?;
-        return Ok(response.url().clone());
-    }
-    Err(HttpError::RedirectLimit)
+    let (_, response) = send_following_allowed_redirects(start, &trust.url_rules, true, |url| {
+        client.get(url.clone()).header(RANGE, "bytes=0-0")
+    })?;
+    ensure_allowed_url(response.url(), trust)?;
+    Ok(response.url().clone())
 }
 
 fn retry_metadata_operation<T>(

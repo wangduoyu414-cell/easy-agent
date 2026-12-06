@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use regex::Regex;
 use url::Url;
 
@@ -21,22 +23,30 @@ pub(super) fn parse_with_version(
     architecture: Architecture,
     release_version: Option<&str>,
 ) -> Result<ReleaseCandidate, AdapterError> {
-    let version_regex =
-        Regex::new(r"(?i)Hermes(?:\s+Agent)?\s+v?(\d+\.\d+\.\d+)").expect("static version regex");
+    static VERSION_REGEX: OnceLock<Regex> = OnceLock::new();
+    static WINDOWS_URL_REGEX: OnceLock<Regex> = OnceLock::new();
+    static MACOS_URL_REGEX: OnceLock<Regex> = OnceLock::new();
+    let version_regex = VERSION_REGEX.get_or_init(|| {
+        Regex::new(r"(?i)Hermes(?:\s+Agent)?\s+v?(\d+\.\d+\.\d+)").expect("static version regex")
+    });
     let (package_kind, url_regex) = match os {
         OperatingSystem::Windows => (
             PackageKind::Exe,
-            Regex::new(
-                r#"https://hermes-assets\.nousresearch\.com/Hermes-Setup\.exe(?:\?[^\"'<>\s]+)?"#,
-            )
-            .expect("static Windows URL regex"),
+            WINDOWS_URL_REGEX.get_or_init(|| {
+                Regex::new(
+                    r#"https://hermes-assets\.nousresearch\.com/Hermes-Setup\.exe(?:\?[^\"'<>\s]+)?"#,
+                )
+                .expect("static Windows URL regex")
+            }),
         ),
         OperatingSystem::MacOs if architecture == Architecture::Arm64 => (
             PackageKind::Dmg,
-            Regex::new(
-                r#"https://hermes-assets\.nousresearch\.com/Hermes-Setup\.dmg(?:\?[^\"'<>\s]+)?"#,
-            )
-            .expect("static macOS URL regex"),
+            MACOS_URL_REGEX.get_or_init(|| {
+                Regex::new(
+                    r#"https://hermes-assets\.nousresearch\.com/Hermes-Setup\.dmg(?:\?[^\"'<>\s]+)?"#,
+                )
+                .expect("static macOS URL regex")
+            }),
         ),
         _ => return Err(AdapterError::NoMatchingArtifact),
     };

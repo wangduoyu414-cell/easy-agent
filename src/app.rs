@@ -67,7 +67,7 @@ pub struct InstallerApp {
 
 impl InstallerApp {
     pub fn new(context: &eframe::CreationContext<'_>) -> Self {
-        context.egui_ctx.set_visuals(egui::Visuals::light());
+        configure_visuals(&context.egui_ctx);
         egui_extras::install_image_loaders(&context.egui_ctx);
         install_system_font(&context.egui_ctx);
         let platform = current_platform();
@@ -371,8 +371,13 @@ impl InstallerApp {
                     .remove(&product)
                     .is_some_and(|t| t.cancel_requested);
                 let message = match result {
-                    Ok(path) => format!(
+                    Ok(path) if product == ProductId::Hermes => format!(
                         "{}：安装向导已退出；最终安装状态未确认。安装包：{}",
+                        product.display_name(),
+                        path.display()
+                    ),
+                    Ok(path) => format!(
+                        "{}：已验证并保存安装包到 {}",
                         product.display_name(),
                         path.display()
                     ),
@@ -382,6 +387,9 @@ impl InstallerApp {
                 self.batch_summary = Some(message.clone());
                 if let Some(view) = self.products.iter_mut().find(|v| v.product == product) {
                     view.status_line = message;
+                }
+                if self.tasks.is_empty() {
+                    self.close_confirmation_open = false;
                 }
                 None
             }
@@ -526,10 +534,24 @@ impl InstallerApp {
         self.batch_summary = None;
         let arch = self.platform.architecture;
         let sender = self.event_sender.clone();
+        let operation_log = self.operation_log.clone();
+        let log_warning = self.log_warning.clone();
         thread::spawn(move || {
-            let result = crate::mac_download::start_hermes(arch, &cancel, |update| {
+            let record_and_send = |update: OperationUpdate| {
+                if let Some(log) = &operation_log
+                    && let Err(error) = log.record(&update)
+                    && let Ok(mut warning) = log_warning.lock()
+                    && warning.is_none()
+                {
+                    *warning = Some(error.to_string());
+                }
                 let _ = sender.send(UiEvent::Operation(update));
-            });
+            };
+            let result = if product == ProductId::Hermes {
+                crate::mac_download::start_hermes(arch, &cancel, record_and_send)
+            } else {
+                crate::mac_download::save(product, arch, &cancel, record_and_send)
+            };
             let _ = sender.send(UiEvent::DownloadFinished(product, result));
         });
     }
@@ -579,7 +601,6 @@ impl eframe::App for InstallerApp {
                 ));
         }
 
-        configure_visuals(ui.ctx());
         let panel = egui::Frame::central_panel(ui.style()).fill(Color32::WHITE);
         panel.show(ui, |ui| {
             let content_width = 620.0_f32.min((ui.available_width() - 32.0).max(540.0));
@@ -2192,5 +2213,26 @@ mod tests {
         });
 
         assert!(contains_required_glyphs);
+    }
+
+    #[test]
+    fn download_finished_clears_close_confirmation_when_last_task_ends() {
+        let mut app = test_app();
+        app.tasks
+            .insert(ProductId::WorkBuddy, test_task(OperationState::Downloading));
+        app.close_confirmation_open = true;
+
+        app.apply_event(UiEvent::DownloadFinished(
+            ProductId::WorkBuddy,
+            Ok(std::path::PathBuf::from("/tmp/WorkBuddy.dmg")),
+        ));
+
+        assert!(app.tasks.is_empty());
+        assert!(!app.close_confirmation_open);
+        assert!(
+            app.batch_summary
+                .as_deref()
+                .is_some_and(|summary| summary.contains("已验证并保存安装包"))
+        );
     }
 }

@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use regex::Regex;
 use serde::Deserialize;
 use url::Url;
@@ -40,7 +42,10 @@ pub fn candidate_from_claude_redirect(
     architecture: Architecture,
 ) -> Result<ReleaseCandidate, AdapterError> {
     let url = Url::parse(final_url)?;
-    let version_regex = Regex::new(r"(?i)(\d+\.\d+\.\d+(?:\.\d+)?)").expect("static version regex");
+    static VERSION_REGEX: OnceLock<Regex> = OnceLock::new();
+    let version_regex = VERSION_REGEX.get_or_init(|| {
+        Regex::new(r"(?i)(\d+\.\d+\.\d+(?:\.\d+)?)").expect("static version regex")
+    });
     let version = version_regex
         .captures(url.path())
         .and_then(|captures| captures.get(1))
